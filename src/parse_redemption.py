@@ -6,14 +6,12 @@ from pathlib import Path
 from datetime import datetime
 
 
-# 1. Project paths
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 INPUT_FILE = BASE_DIR / "Data" / "redemption_feed.json"
 OUTPUT_FILE = BASE_DIR / "Data" / "redemption_flattened.csv"
 
 
-# 2. Date validation
 def validate_date(value, field_name):
 
     try:
@@ -26,7 +24,6 @@ def validate_date(value, field_name):
         )
 
 
-# 3. Read and validate JSON
 def read_json_file():
 
     if not INPUT_FILE.exists():
@@ -39,9 +36,7 @@ def read_json_file():
             data = json.load(file)
 
     except json.JSONDecodeError as error:
-        raise ValueError(
-            f"Invalid JSON format: {error}"
-        )
+        raise ValueError(f"Invalid JSON format: {error}")
 
     required_fields = [
         "member_id",
@@ -50,27 +45,23 @@ def read_json_file():
     ]
 
     for field in required_fields:
-
         if field not in data or data[field] is None:
-            raise ValueError(
-                f"Missing required field: {field}"
-            )
+            raise ValueError(f"Missing required field: {field}")
 
     if not isinstance(data["redemptions"], list):
-        raise ValueError(
-            "Redemptions must be a JSON array."
-        )
+        raise ValueError("Redemptions must be a JSON array.")
 
     return data
 
 
-# 4. Flatten redemption transactions
 def flatten_redemptions(data):
 
     member_id = data["member_id"]
-    feed_date = validate_date(
-        data["feed_date"], "feed_date"
-    )
+
+    if not str(member_id).strip():
+        raise ValueError("Member ID cannot be empty.")
+
+    feed_date = validate_date(data["feed_date"], "feed_date")
 
     records = []
 
@@ -82,17 +73,28 @@ def flatten_redemptions(data):
         "status"
     ]
 
-    for index, redemption in enumerate(
-        data["redemptions"], start=1
-    ):
+    for index, redemption in enumerate(data["redemptions"], start=1):
+
+        if not isinstance(redemption, dict):
+            raise ValueError(
+                f"Invalid redemption record at index {index}"
+            )
 
         for field in required_transaction_fields:
 
             if field not in redemption or redemption[field] is None:
                 raise ValueError(
-                    f"Missing field '{field}' "
-                    f"in redemption record {index}"
+                    f"Missing field '{field}' in redemption record {index}"
                 )
+
+        txn_id = str(redemption["txn_id"]).strip()
+        partner = str(redemption["partner"]).strip()
+        status = str(redemption["status"]).strip()
+
+        if not txn_id or not partner or not status:
+            raise ValueError(
+                f"Empty required value in redemption record {index}"
+            )
 
         txn_date = validate_date(
             redemption["txn_date"], "txn_date"
@@ -106,26 +108,33 @@ def flatten_redemptions(data):
                 f"Invalid miles_redeemed in record {index}"
             )
 
+        if miles < 0:
+            raise ValueError(
+                f"Negative miles_redeemed in record {index}"
+            )
+
         records.append({
             "MEMBER_ID": str(member_id),
             "FEED_DATE": feed_date,
-            "TXN_ID": redemption["txn_id"],
+            "TXN_ID": txn_id,
             "TXN_DATE": txn_date,
-            "PARTNER": redemption["partner"],
+            "PARTNER": partner,
             "MILES_REDEEMED": miles,
-            "STATUS": redemption["status"]
+            "STATUS": status
         })
+
+    transaction_ids = [record["TXN_ID"] for record in records]
+
+    if len(transaction_ids) != len(set(transaction_ids)):
+        raise ValueError("Duplicate transaction IDs found in JSON.")
 
     return records
 
 
-# 5. Main execution
 def main():
 
     try:
-
         data = read_json_file()
-
         records = flatten_redemptions(data)
 
         columns = [
@@ -143,17 +152,13 @@ def main():
         print("\nFlattened Redemption Data:")
         print(df.to_string(index=False))
 
-        df.to_csv(
-            OUTPUT_FILE,
-            index=False
-        )
+        df.to_csv(OUTPUT_FILE, index=False)
 
         print("\nRedemption JSON flattened successfully!")
         print(f"Total transactions: {len(df)}")
         print(f"Output saved at: {OUTPUT_FILE}")
 
     except Exception as error:
-
         print("Redemption processing failed:", error)
         raise
 
