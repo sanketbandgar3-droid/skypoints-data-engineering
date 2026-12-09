@@ -1,56 +1,40 @@
 
 USE DATABASE SKYPOINTS_DB;
 
--- Latest record wins based on member ID.
--- INGESTED_AT is used as the latest-record indicator.
--- A member should exist in only one country target table.
+-- 1. Add source update timestamp column if not present
+ALTER TABLE STAGING.STG_MEMBERS
+ADD COLUMN IF NOT EXISTS SOURCE_UPDATED_AT TIMESTAMP_NTZ;
 
+-- 2. Validate missing source update timestamps
+SELECT
+    SOURCE_MEMBER_ID,
+    SOURCE_COUNTRY,
+    MEMBER_NAME,
+    'MISSING SOURCE UPDATE TIMESTAMP' AS VALIDATION_STATUS
+FROM STAGING.STG_MEMBERS
+WHERE SOURCE_UPDATED_AT IS NULL;
+
+-- 3. Identify latest records only when source timestamp exists
 CREATE OR REPLACE TEMPORARY TABLE TMP_LATEST_MEMBERS AS
 SELECT *
 FROM STAGING.STG_MEMBERS
+WHERE SOURCE_UPDATED_AT IS NOT NULL
 QUALIFY ROW_NUMBER() OVER (
     PARTITION BY SOURCE_MEMBER_ID
-    ORDER BY INGESTED_AT DESC
+    ORDER BY SOURCE_UPDATED_AT DESC,
+             INGESTED_AT DESC
 ) = 1;
 
--- Remove previous records for these members from all targets.
--- This handles members moving from one country to another.
+-- 4. Verify records selected for latest record wins
+SELECT
+    SOURCE_MEMBER_ID,
+    SOURCE_COUNTRY,
+    MEMBER_NAME,
+    SOURCE_UPDATED_AT
+FROM TMP_LATEST_MEMBERS;
 
-DELETE FROM TARGET.MEMBER_IND
-WHERE SOURCE_MEMBER_ID IN (
-    SELECT SOURCE_MEMBER_ID FROM TMP_LATEST_MEMBERS
-);
-
-DELETE FROM TARGET.MEMBER_USA
-WHERE SOURCE_MEMBER_ID IN (
-    SELECT SOURCE_MEMBER_ID FROM TMP_LATEST_MEMBERS
-);
-
-DELETE FROM TARGET.MEMBER_AUS
-WHERE SOURCE_MEMBER_ID IN (
-    SELECT SOURCE_MEMBER_ID FROM TMP_LATEST_MEMBERS
-);
-
--- Insert the latest record into the respective country table.
-
-INSERT INTO TARGET.MEMBER_IND
-SELECT * FROM TMP_LATEST_MEMBERS
-WHERE SOURCE_COUNTRY = 'IND';
-
-INSERT INTO TARGET.MEMBER_USA
-SELECT * FROM TMP_LATEST_MEMBERS
-WHERE SOURCE_COUNTRY = 'USA';
-
-INSERT INTO TARGET.MEMBER_AUS
-SELECT * FROM TMP_LATEST_MEMBERS
-WHERE SOURCE_COUNTRY = 'AUS';
-
--- Verify target counts.
-SELECT 'IND' AS COUNTRY, COUNT(*) AS TOTAL_RECORDS
-FROM TARGET.MEMBER_IND
-UNION ALL
-SELECT 'USA', COUNT(*)
-FROM TARGET.MEMBER_USA
-UNION ALL
-SELECT 'AUS', COUNT(*)
-FROM TARGET.MEMBER_AUS;
+-- 5. Target loading is intentionally not performed here.
+-- The supplied sample CSV files do not contain a source update timestamp.
+-- Therefore, no reliable latest-country decision can be made.
+-- In production, populate SOURCE_UPDATED_AT from the source system
+-- before executing the country-specific target loading logic.
